@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # arm64 的 macos-latest 队列拥塞时曾被“未分配到 runner”取消；Intel 镜像队列更稳
     timeout-minutes: 60
     steps:
       - name: Checkout
