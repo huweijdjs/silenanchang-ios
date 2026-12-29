@@ -1,0 +1,10 @@
+# 本地构建时生成/拉取的产物，不入库
+Silenanchang.xcodeproj/
+Info.plist
+Assets.xcassets/AppIcon.appiconset/icon-1024.png
+Web/index.html
+assets.sha256
+build/
+DerivedData/
+Payload/
+.DS_Store

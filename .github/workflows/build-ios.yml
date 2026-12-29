@@ -1,0 +1,121 @@
+name: build-ios-ipa
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'dist/**'
+      - 'logs/**'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ios-ipa
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      # 网页正文（351KB）与 1024 图标不进 git 历史：构建时按固定地址取回并校验 sha256。
+      # 校验通过才继续，内容被改动或下载残缺会直接让这一步失败。
+      - name: Fetch bundled web page and app icon
+        env:
+          WEB_HTML_URL: https://aka.doubaocdn.com/s/zV1E5QNiU1
+          APP_ICON_URL: https://aka.doubaocdn.com/s/ukJK4eQ2CN
+          WEB_HTML_SHA256: ffc6f0109c002fa280334b4ea3e1e71674f63c83d8430a5bf6d6e97d0822ef3a
+          APP_ICON_SHA256: 968a9a8b48f33c3515ff5530407edd292f407e8c04b7cd708beb587bfac6d46f
+        run: |
+          set -euo pipefail
+          mkdir -p Web Assets.xcassets/AppIcon.appiconset
+          curl -fsSL --retry 3 --retry-delay 2 -o Web/index.html "$WEB_HTML_URL"
+          curl -fsSL --retry 3 --retry-delay 2 -o Assets.xcassets/AppIcon.appiconset/icon-1024.png "$APP_ICON_URL"
+          ls -l Web/index.html Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          printf '%s  %s\n%s  %s\n' \
+            "$WEB_HTML_SHA256" "Web/index.html" \
+            "$APP_ICON_SHA256" "Assets.xcassets/AppIcon.appiconset/icon-1024.png" > assets.sha256
+          shasum -a 256 -c assets.sha256
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Silenanchang.xcodeproj \
+            -scheme Silenanchang \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build 2>&1 | tee build.log | tail -n 120
+
+      - name: Package unsigned ipa
+        id: package
+        if: steps.build.outcome == 'success'
+        run: |
+          set -e
+          APP="build/Build/Products/Release-iphoneos/Silenanchang.app"
+          ls -la "$APP"
+          rm -rf Payload dist
+          mkdir -p Payload dist
+          cp -R "$APP" Payload/
+          zip -qry dist/Silenanchang-unsigned.ipa Payload
+          ls -la dist
+          shasum -a 256 dist/Silenanchang-unsigned.ipa | tee dist/Silenanchang-unsigned.ipa.sha256
+
+      - name: Upload workflow artifact
+        if: steps.package.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Silenanchang-unsigned-ipa
+          path: dist/Silenanchang-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish result to repo
+        if: always()
+        run: |
+          mkdir -p logs
+          cp build.log logs/build.log 2>/dev/null || true
+          {
+            echo "build=${{ steps.build.outcome }}"
+            echo "package=${{ steps.package.outcome }}"
+            echo "commit=${{ github.sha }}"
+            echo "run_id=${{ github.run_id }}"
+            date -u +"utc=%Y-%m-%dT%H:%M:%SZ"
+          } > logs/status.txt
+          if [ -d dist ]; then ls -la dist >> logs/status.txt; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f logs
+          if [ -d dist ]; then git add -f dist; fi
+          if git diff --cached --quiet; then
+            echo "no changes to publish"
+          else
+            git commit -m "ci: build output [skip ci]"
+            git push origin HEAD:main
+          fi
